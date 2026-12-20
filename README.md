@@ -19,7 +19,7 @@ npm test
 | `auth-test.js` | AuthenticateEV2First complète (clé 0) : affiche TI et clés de session | Non |
 | `sm-test.js` | Authentification + `GetCardUID` en Secure Messaging chiffré, comparé à l'UID en clair | Non (liste blanche d'APDU) |
 | `write-test.js` | Diagnostic de la taille max d'APDU (écriture/lecture du NDEF par tailles croissantes, puce vierge uniquement) | Oui, fichier NDEF seulement (ni clés ni paramètres) |
-| `program.js` | Programmation SUN/SDM puis liaison à un exemplaire. Dry-run par défaut (aucune écriture, aucune connexion admin). `--execute` : connexion admin Supabase (une fois), choix item/taille/couleur, puis pour chaque puce plan + `OUI`, programmation, vérification CMAC, `POST /api/admin/link-chip` ; enchaîne plusieurs puces. `--link-only <UID>` : lie une puce déjà programmée sans lecteur. Lecteur en mode exclusif, URL écrite par fragments (`--chunk=N`). Clés dans `keys-<UID>.json` (ignoré par git), jamais affichées | Oui, seulement avec `--execute` |
+| `program.js` | Programmation SUN/SDM puis liaison à un exemplaire. Dry-run par défaut (aucune écriture, aucune connexion admin). `--execute` : connexion admin Supabase (une fois), choix item/taille/couleur, puis pour chaque puce plan + `OUI`, programmation, vérification CMAC, `POST /api/admin/link-chip` ; enchaîne plusieurs puces. `--link-only <UID>` : lie une puce déjà programmée sans lecteur. `--execute --init-only` : programme des puces NEUTRES (aucun choix d'item ; `POST /api/admin/register-chip`), la pièce est choisie au stand. `--register-only <UID>` : relance l'enregistrement neutre d'une puce déjà programmée, sans lecteur. Couleur obligatoire pour lier. Lecteur en mode exclusif, URL écrite par fragments (`--chunk=N`). Clés dans `keys-<UID>.json` (ignoré par git), jamais affichées | Oui, seulement avec `--execute` |
 | `chip-cli.js` | Outil de programmation complet (Supabase / backend NTV) | Oui |
 
 Lancement : `node <script>`, puis poser une puce sur le lecteur.
@@ -30,7 +30,7 @@ Lancement : `node <script>`, puis poser une puce sur le lecteur.
 - `lib/secure-messaging.js` — Secure Messaging EV2 : IV de session, chiffrement CommMode.FULL, MAC tronqué, CmdCtr, assemblage/analyse des APDU.
 - `lib/sdm-config.js` — fichier NDEF (URL avec champs miroir), offsets SDM, paramètres ChangeFileSettings, calcul du CMAC SUN.
 - `lib/programmer.js` — commandes de programmation (WriteData, ChangeFileSettings, ChangeKey) et ordre d'envoi.
-- `lib/admin-api.js` — session admin Supabase, recherche d'items, appel `POST /api/admin/link-chip`, masquage des secrets.
+- `lib/admin-api.js` — session admin Supabase, recherche d'items, appels `POST /api/admin/link-chip` et `POST /api/admin/register-chip`, masquage des secrets.
 - `lib/prompt.js` — saisies console (mot de passe masqué).
 
 Fonctions pures (hexadécimal en entrée/sortie, aucun accès NFC).

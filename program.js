@@ -9,17 +9,30 @@ const prog = require('./lib/programmer');
 const api = require('./lib/admin-api');
 const { ask, askHidden } = require('./lib/prompt');
 
-// Programmation SUN/SDM d'une NTAG 424 DNA vierge, puis liaison à un exemplaire.
-//   node program.js                  → DRY-RUN (par défaut) : lit l'état, calcule et affiche le plan, N'ÉCRIT RIEN.
-//   node program.js --execute        → connexion admin, choix item/taille/couleur, puis pour chaque puce :
-//                                      plan, "OUI", programmation, vérification, liaison (link-chip).
-//   node program.js --link-only UID  → lie une puce DÉJÀ programmée (keys-UID.json), sans lecteur.
-//   --chunk=N                        → taille max (octets) de chaque WriteData / ReadBinary (défaut 32).
+// Programmation SUN/SDM d'une NTAG 424 DNA vierge. Deux façons de préparer une puce, au choix :
+//   1. programmer ET lier à une pièce (item, taille, couleur) : la pièce est prête à vendre ;
+//   2. programmer seulement (--init-only) : puce NEUTRE, liée à rien ; la pièce est choisie au stand.
+//
+//   node program.js                         → DRY-RUN (par défaut) : lit l'état, calcule et affiche le plan, N'ÉCRIT RIEN.
+//   node program.js --execute               → connexion admin, choix item/taille/couleur (obligatoires), puis pour
+//                                             chaque puce : plan, "OUI", programmation, vérification, liaison (link-chip).
+//   node program.js --execute --init-only   → connexion admin, PAS de choix d'item, puis pour chaque puce : plan, "OUI",
+//                                             programmation, vérification, enregistrement neutre (register-chip).
+//   node program.js --link-only UID         → lie une puce DÉJÀ programmée (keys-UID.json), sans lecteur.
+//   node program.js --register-only UID     → enregistre neutre une puce DÉJÀ programmée (keys-UID.json), sans lecteur.
+//   --chunk=N                               → taille max (octets) de chaque WriteData / ReadBinary (défaut 32).
 // Le sun_secret (K1), K0 et le mot de passe ne sont JAMAIS affichés : seul keys-<UID>.json les contient.
 
 const EXECUTE = process.argv.includes('--execute');
 const linkOnlyIdx = process.argv.indexOf('--link-only');
 const LINK_ONLY_UID = linkOnlyIdx >= 0 ? (process.argv[linkOnlyIdx + 1] || '').toUpperCase() : null;
+const INIT_ONLY = process.argv.includes('--init-only');
+const registerOnlyIdx = process.argv.indexOf('--register-only');
+const REGISTER_ONLY_UID = registerOnlyIdx >= 0 ? (process.argv[registerOnlyIdx + 1] || '').toUpperCase() : null;
+if ([LINK_ONLY_UID !== null, REGISTER_ONLY_UID !== null, INIT_ONLY].filter(Boolean).length > 1) {
+  console.error('❌ --link-only, --register-only et --init-only ne se combinent pas');
+  process.exit(1);
+}
 const ZERO_KEY = '00'.repeat(16);
 
 // L'ACR122U échoue sur les grosses APDU : l'URL NDEF est écrite (et relue) par fragments.
@@ -353,16 +366,78 @@ async function linkProgrammedChip(admin, job, uid, k1) {
   return r.ok;
 }
 
-// Liaison seule, sans lecteur, pour une puce déjà programmée et vérifiée.
-async function linkOnly(uid) {
-  if (!/^[0-9A-F]{14}$/.test(uid)) throw new Error('usage : node program.js --link-only <UID sur 14 caractères hex>');
+// Enregistre une puce programmée comme NEUTRE (liée à rien). Ne lève jamais : un échec n'annule pas
+// la programmation.
+async function registerProgrammedChip(admin, uid, k1) {
+  console.log(`\n🏷️  Enregistrement neutre : POST ${admin.cfg.backendUrl}/api/admin/register-chip`);
+  console.log(`   ${JSON.stringify({ uid, sun_secret: '«masqué»' })}`);
+  let r;
+  try {
+    const token = await api.accessToken(admin.client);
+    r = await api.registerChip({ backendUrl: admin.cfg.backendUrl, token, uid, sunSecret: k1 });
+  } catch (e) {
+    r = { ok: false, status: null, body: e.name === 'TimeoutError' ? 'délai dépassé (backend injoignable ?)' : e.message };
+  }
+  const shown = api.redact(r.body);
+  console.log(`   ← ${r.status ? `HTTP ${r.status}` : 'pas de réponse'} : ${typeof shown === 'string' ? shown.slice(0, 500) : JSON.stringify(shown)}`);
+
+  updateKeysFile(uid, {
+    register: r.ok
+      ? { ok: true, action: r.body?.action ?? null, date: new Date().toISOString() }
+      : { ok: false, http_status: r.status, error: typeof shown === 'string' ? shown.slice(0, 300) : shown, date: new Date().toISOString() },
+  });
+
+  console.log('\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
+  if (r.ok) {
+    console.log('✅ PUCE PROGRAMMÉE ET ENREGISTRÉE NEUTRE — la pièce sera choisie au stand');
+    console.log(`   UID ${uid}`);
+  } else {
+    console.log('⚠️  PUCE PROGRAMMÉE MAIS PAS ENREGISTRÉE');
+    console.log(`   La puce ${uid} EST programmée et vérifiée (clés dans ${path.basename(keysPath(uid))}).`);
+    console.log('   Elle est inconnue du site. Ne la reprogramme pas : relance seulement l\'enregistrement :');
+    console.log(`     node program.js --register-only ${uid}`);
+    process.exitCode = 1;
+  }
+  console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
+  return r.ok;
+}
+
+// Fichier de clés d'une puce programmée et vérifiée, pour une liaison ou un enregistrement sans lecteur.
+function readVerifiedKeys(uid, usage) {
+  if (!/^[0-9A-F]{14}$/.test(uid)) throw new Error(`usage : node program.js ${usage} <UID sur 14 caractères hex>`);
   const file = keysPath(uid);
   if (!fs.existsSync(file)) throw new Error(`${path.basename(file)} introuvable`);
   const keys = JSON.parse(fs.readFileSync(file, 'utf8'));
   if (keys.uid !== uid || !/^[0-9A-F]{32}$/i.test(keys.k1_sun_secret || '')) throw new Error(`${path.basename(file)} invalide`);
   if (keys.status !== 'programmée et vérifiée') {
-    throw new Error(`${path.basename(file)} : statut « ${keys.status} » — seule une puce programmée et vérifiée peut être liée`);
+    throw new Error(`${path.basename(file)} : statut « ${keys.status} » — seule une puce programmée et vérifiée peut être liée ou enregistrée`);
   }
+  return keys;
+}
+
+// Enregistrement neutre seul, sans lecteur, pour une puce déjà programmée et vérifiée.
+async function registerOnly(uid) {
+  const keys = readVerifiedKeys(uid, '--register-only');
+  if (keys.link?.ok) {
+    throw new Error(`puce déjà liée : ${keys.link.item_name} exemplaire n°${keys.link.serial_number} (${keys.link.date})`);
+  }
+  if (keys.register?.ok) {
+    throw new Error(`puce déjà enregistrée neutre (${keys.register.date}) : rien à faire`);
+  }
+  console.log(`🏷️  Enregistrement neutre seul de la puce ${uid} (aucun lecteur, aucune programmation)\n`);
+  const admin = await adminLogin();
+  try {
+    const ok = await ask(`Enregistrer la puce ${uid} comme puce neutre ? Tape OUI : `);
+    if (ok !== 'OUI') return console.log('⏹  Annulé.');
+    await registerProgrammedChip(admin, uid, keys.k1_sun_secret.toUpperCase());
+  } finally {
+    await admin.client.auth.signOut().catch(() => {});
+  }
+}
+
+// Liaison seule, sans lecteur, pour une puce déjà programmée et vérifiée (neutre ou non).
+async function linkOnly(uid) {
+  const keys = readVerifiedKeys(uid, '--link-only');
   if (keys.link?.ok) {
     throw new Error(`puce déjà liée : ${keys.link.item_name} exemplaire n°${keys.link.serial_number} (${keys.link.date})`);
   }
@@ -407,9 +482,12 @@ async function run(reader, isCardPresent) {
       try {
         const k = JSON.parse(fs.readFileSync(keysPath(uid), 'utf8'));
         if (k.status === 'programmée et vérifiée') {
-          hint = k.link?.ok
-            ? `puce déjà programmée ET liée (${k.link.item_name} n°${k.link.serial_number})`
-            : `puce déjà programmée mais PAS liée → node program.js --link-only ${uid}`;
+          if (k.link?.ok) hint = `puce déjà programmée ET liée (${k.link.item_name} n°${k.link.serial_number})`;
+          else if (k.register?.ok) hint = 'puce déjà programmée et enregistrée neutre : rien à refaire';
+          else {
+            hint = 'puce déjà programmée mais inconnue du site → '
+              + `node program.js --register-only ${uid} (neutre) ou --link-only ${uid} (liée à une pièce)`;
+          }
         }
       } catch { /* fichier illisible : message générique */ }
       throw new StepFailure(step, `keys-${uid}.json existe déjà : ${hint}`);
@@ -457,7 +535,7 @@ async function run(reader, isCardPresent) {
 
     if (!EXECUTE) {
       console.log('🟡 DRY-RUN terminé : AUCUNE écriture effectuée.');
-      console.log('   Pour programmer réellement : node program.js --execute');
+      console.log(`   Pour programmer réellement : node program.js --execute${INIT_ONLY ? ' --init-only' : ''}`);
       return { ok: false, dryRun: true };
     }
 
@@ -536,10 +614,14 @@ async function main() {
     await linkOnly(LINK_ONLY_UID);
     return process.exit();
   }
+  if (REGISTER_ONLY_UID !== null) {
+    await registerOnly(REGISTER_ONLY_UID);
+    return process.exit();
+  }
 
-  console.log(EXECUTE
-    ? '🔴 MODE EXECUTE — chaque puce est programmée après confirmation (OUI), puis liée à un exemplaire'
-    : '🟢 MODE DRY-RUN — lecture seule, aucune écriture possible');
+  if (!EXECUTE) console.log('🟢 MODE DRY-RUN — lecture seule, aucune écriture possible');
+  else if (INIT_ONLY) console.log('🔴 MODE EXECUTE, PUCES NEUTRES — chaque puce est programmée après confirmation (OUI), puis enregistrée sans pièce');
+  else console.log('🔴 MODE EXECUTE — chaque puce est programmée après confirmation (OUI), puis liée à un exemplaire');
   console.log(`   APDU autorisées : ${Object.values(ALLOWED).join(', ')}\n`);
 
   loadK0();
@@ -550,7 +632,7 @@ async function main() {
   let job = null;
   if (EXECUTE) {
     admin = await adminLogin();
-    job = await chooseJob(admin.client);
+    if (!INIT_ONLY) job = await chooseJob(admin.client);
   }
 
   const finish = async () => {
@@ -575,15 +657,24 @@ async function main() {
       await sleep(CARD_SETTLE_MS); // laisse le lecteur finir l'activation de la carte
       const result = await run(reader, () => present);
 
-      // La liaison n'a lieu qu'après une programmation ENTIÈREMENT réussie (CMAC et K0 vérifiés).
-      if (result.ok) await linkProgrammedChip(admin, job, result.uid, result.k1);
+      // Liaison ou enregistrement seulement après une programmation ENTIÈREMENT réussie (CMAC et K0 vérifiés).
+      if (result.ok) {
+        if (INIT_ONLY) await registerProgrammedChip(admin, result.uid, result.k1);
+        else await linkProgrammedChip(admin, job, result.uid, result.k1);
+      }
 
       if (!EXECUTE) return finish(); // dry-run : une seule puce
 
-      const next = (await ask('\n➕ Autre puce ? [Entrée] même item/taille · [n] nouvel item · [q] quitter : ')).toLowerCase();
-      if (next === 'q') return finish();
-      if (next === 'n') job = await chooseJob(admin.client);
-      console.log(`👉 Retire la puce ${result.uid || ''} et pose la suivante (${job.item.name}, ${job.size})...\n`);
+      if (INIT_ONLY) {
+        const next = (await ask('\n➕ Autre puce neutre ? [Entrée] oui · [q] quitter : ')).toLowerCase();
+        if (next === 'q') return finish();
+        console.log(`👉 Retire la puce ${result.uid || ''} et pose la suivante (puce neutre)...\n`);
+      } else {
+        const next = (await ask('\n➕ Autre puce ? [Entrée] même item/taille/couleur · [n] nouvel item · [q] quitter : ')).toLowerCase();
+        if (next === 'q') return finish();
+        if (next === 'n') job = await chooseJob(admin.client);
+        console.log(`👉 Retire la puce ${result.uid || ''} et pose la suivante (${job.item.name}, ${job.size}, ${job.color})...\n`);
+      }
       busy = false;
       // Une nouvelle puce posée pendant les questions : on la traite tout de suite.
       if (present && cardGen !== gen) handleCard();

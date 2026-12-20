@@ -1,6 +1,7 @@
 'use strict';
 
-// Tests de lib/admin-api.js : configuration, corps de link-chip, masquage, appel HTTP (fetch simulé).
+// Tests de lib/admin-api.js : configuration, corps de link-chip et register-chip, masquage,
+// appels HTTP (fetch simulé).
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -80,6 +81,39 @@ test('appel link-chip (fetch simulé)', async (t) => {
       backendUrl: 'https://api.example', token: 'JWT', fetchImpl: async () => { throw new Error('ECONNRESET'); },
       uid: UID, sunSecret: K1, itemId: 50, size: 'S', color: 'Noir',
     }), /ECONNRESET/);
+  });
+});
+
+test('corps register-chip : la puce seule, liée à rien', () => {
+  assert.deepEqual(api.registerChipBody({ uid: UID, sunSecret: K1 }), { uid: UID, sun_secret: K1 });
+  assert.throws(() => api.registerChipBody({ uid: 'XYZ', sunSecret: K1 }), /UID/);
+  assert.throws(() => api.registerChipBody({ uid: UID, sunSecret: 'abc' }), /sun_secret/);
+});
+
+test('appel register-chip (fetch simulé)', async (t) => {
+  const calls = [];
+  const fakeFetch = (status, payload) => async (url, opts) => {
+    calls.push({ url, opts });
+    return { ok: status < 300, status, text: async () => JSON.stringify(payload) };
+  };
+  await t.test('succès : URL, en-têtes, corps sans item ni taille', async () => {
+    const r = await api.registerChip({
+      backendUrl: 'https://api.example', token: 'JWT', fetchImpl: fakeFetch(200, { uid: UID, action: 'registered', status: 'virgin' }),
+      uid: UID, sunSecret: K1,
+    });
+    const c = calls.at(-1);
+    assert.equal(c.url, 'https://api.example/api/admin/register-chip');
+    assert.equal(c.opts.method, 'POST');
+    assert.equal(c.opts.headers.Authorization, 'Bearer JWT');
+    assert.deepEqual(JSON.parse(c.opts.body), { uid: UID, sun_secret: K1 });
+    assert.ok(c.opts.signal, 'délai maximal posé');
+    assert.deepEqual(r, { ok: true, status: 200, body: { uid: UID, action: 'registered', status: 'virgin' } });
+  });
+  await t.test('refus : renvoyé, pas levé', async () => {
+    const r = await api.registerChip({
+      backendUrl: 'https://api.example', token: 'JWT', fetchImpl: fakeFetch(409, { code: 'secret_mismatch' }), uid: UID, sunSecret: K1,
+    });
+    assert.deepEqual(r, { ok: false, status: 409, body: { code: 'secret_mismatch' } });
   });
 });
 
