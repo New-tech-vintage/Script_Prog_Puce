@@ -26,9 +26,11 @@ test('corps link-chip', async (t) => {
     assert.deepEqual(api.linkChipBody({ uid: UID, sunSecret: K1, itemId: 50, size: 'S', color: 'Noir' }),
       { uid: UID, sun_secret: K1, item_id: 50, size: 'S', color: 'Noir' });
   });
-  await t.test('sans couleur : champ omis', () => {
-    assert.deepEqual(api.linkChipBody({ uid: UID, sunSecret: K1, itemId: 50, size: 'S', color: null }),
-      { uid: UID, sun_secret: K1, item_id: 50, size: 'S' });
+  await t.test('couleur obligatoire', () => {
+    for (const color of [null, undefined, '', '   ']) {
+      assert.throws(() => api.linkChipBody({ uid: UID, sunSecret: K1, itemId: 50, size: 'S', color }), /couleur/);
+    }
+    assert.equal(api.linkChipBody({ uid: UID, sunSecret: K1, itemId: 50, size: 'S', color: ' Noir ' }).color, 'Noir');
   });
   await t.test('entrées invalides refusées', () => {
     assert.throws(() => api.linkChipBody({ uid: 'XYZ', sunSecret: K1, itemId: 50, size: 'S' }), /UID/);
@@ -62,21 +64,21 @@ test('appel link-chip (fetch simulé)', async (t) => {
   await t.test('erreur HTTP : renvoyée, pas levée', async () => {
     const r = await api.linkChip({
       backendUrl: 'https://api.example', token: 'JWT', fetchImpl: fakeFetch(409, { error: 'aucun exemplaire libre' }),
-      uid: UID, sunSecret: K1, itemId: 50, size: 'S',
+      uid: UID, sunSecret: K1, itemId: 50, size: 'S', color: 'Noir',
     });
     assert.deepEqual(r, { ok: false, status: 409, body: { error: 'aucun exemplaire libre' } });
   });
   await t.test('réponse non JSON conservée en texte', async () => {
     const r = await api.linkChip({
       backendUrl: 'https://api.example', token: 'JWT', fetchImpl: fakeFetch(502, '<html>Bad Gateway</html>'),
-      uid: UID, sunSecret: K1, itemId: 50, size: 'S',
+      uid: UID, sunSecret: K1, itemId: 50, size: 'S', color: 'Noir',
     });
     assert.equal(r.body, '<html>Bad Gateway</html>');
   });
   await t.test('erreur réseau : levée', async () => {
     await assert.rejects(api.linkChip({
       backendUrl: 'https://api.example', token: 'JWT', fetchImpl: async () => { throw new Error('ECONNRESET'); },
-      uid: UID, sunSecret: K1, itemId: 50, size: 'S',
+      uid: UID, sunSecret: K1, itemId: 50, size: 'S', color: 'Noir',
     }), /ECONNRESET/);
   });
 });

@@ -305,15 +305,16 @@ async function chooseJob(client) {
   const item = await chooseItem(client);
   let size = '';
   while (!/^[A-Z0-9]{1,6}$/.test(size)) size = (await ask('📏 Taille (S, M, L, XL…) : ')).toUpperCase();
-  const color = (await ask('🎨 Couleur (optionnel, Entrée pour ignorer) : ')) || null;
-  console.log(`\n   ➜ Puces à lier à : ${item.name} (#${item.id}), taille ${size}${color ? `, ${color}` : ''}\n`);
+  let color = '';
+  while (!color) color = (await ask('🎨 Couleur (obligatoire, ex. noir) : ')).trim();
+  console.log(`\n   ➜ Puces à lier à : ${item.name} (#${item.id}), taille ${size}, ${color}\n`);
   return { item, size, color };
 }
 
 // Lie une puce programmée à un exemplaire. Ne lève jamais : un échec n'annule pas la programmation.
 async function linkProgrammedChip(admin, job, uid, k1) {
   console.log(`\n🔗 Liaison : POST ${admin.cfg.backendUrl}/api/admin/link-chip`);
-  console.log(`   ${JSON.stringify({ uid, sun_secret: '«masqué»', item_id: job.item.id, size: job.size, ...(job.color ? { color: job.color } : {}) })}`);
+  console.log(`   ${JSON.stringify({ uid, sun_secret: '«masqué»', item_id: job.item.id, size: job.size, color: job.color })}`);
   let r;
   try {
     const token = await api.accessToken(admin.client);
@@ -339,7 +340,7 @@ async function linkProgrammedChip(admin, job, uid, k1) {
   console.log('\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
   if (r.ok) {
     console.log(`✅ PUCE PROGRAMMÉE ET LIÉE — ${job.item.name} exemplaire n°${ex.serialNumber ?? '?'}, `
-      + `taille ${ex.size ?? job.size}${(ex.color ?? job.color) ? `, ${ex.color ?? job.color}` : ''}`);
+      + `taille ${ex.size ?? job.size}, ${ex.color ?? job.color}`);
     console.log(`   UID ${uid}`);
   } else {
     console.log('⚠️  PUCE PROGRAMMÉE MAIS PAS LIÉE');
